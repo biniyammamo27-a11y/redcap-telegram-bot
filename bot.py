@@ -15,8 +15,7 @@ TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 REDCAP_API_TOKEN = os.environ.get("REDCAP_API_TOKEN")
 
-REDCAP_API_URL = "https://cbs.ephi.gov.et/redcap/api/"
-DATA_ACCESS_GROUP = "add11"
+REDCAP_API_URL = "https://ephi.gov.et"
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
@@ -122,33 +121,31 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     status_msg = await update.message.reply_text("⏳ ፎቶውን በጥልቀት እያነበብኩ ነው... እባክዎ ትንሽ ይጠብቁ።")
     photo_path = f"temp_{update.message.message_id}.jpg"
-    
+
     try:
         photo_file = await update.message.photo[-1].get_file()
         await photo_file.download_to_drive(photo_path)
-        
+
         img = Image.open(photo_path)
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=[img, BASE_PROMPT]
         )
-                raw_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
+
+        raw_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
         extracted_data = json.loads(raw_text)
 
-        # ገጽ 1 መሆኑን ወይም ገጽ 2 መሆኑን መለየት
         is_page_1 = any(k in extracted_data for k in ["first_name", "father_name", "ephi_cbs_id", "region_birth", "sex"])
-        
+
         if update.message.caption and update.message.caption.strip():
             record_id = update.message.caption.strip()
         elif "record_id" in extracted_data and extracted_data["record_id"]:
             record_id = str(extracted_data["record_id"]).strip()
         elif not is_page_1 and user_id in USER_LAST_RECORD:
-            # ገጽ 2 ከሆነ የገጽ 1ን Serial Number በራሱ ይጠቀማል
             record_id = USER_LAST_RECORD[user_id]
         else:
-            # ገጽ 1 ሆኖ Serial Number ካልታየ አዲስ ተከታታይ ቁጥር ይሰጠዋል
             record_id = get_next_record_id()
-            
+
         extracted_data["record_id"] = record_id
         USER_LAST_RECORD[user_id] = record_id
 
@@ -164,14 +161,14 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "returnContent": "count",
             "returnFormat": "json"
         }
-        
+
         r = requests.post(REDCAP_API_URL, data=payload, timeout=30)
-        
+
         if r.status_code == 200 and "count" in r.text:
-            field_count = len(extracted_data) - 2
+            field_count = len(extracted_data) - 1
             page_label = "ገጽ 1 (Sections A–E 1-6)" if is_page_1 else "ገጽ 2 (Sections E 7–K)"
             next_step = "👉 አሁን ገጽ 2ን (E 7–K) ፎቶ አንስተው ይላኩ፤ በራሱ ከዚህ ጋር ያገናኘዋል።" if is_page_1 else "🎉 የዚህ ታካሚ ሙሉ ፎርም ተጠናቋል! አዲስ ታካሚ ለመጀመር ቀጣዩን ገጽ 1 ይላኩ።"
-            
+
             await status_msg.edit_text(
                 f"✅ {page_label} በተሳካ ሁኔታ ወደ REDCap (add11) ገብቷል!\n"
                 f"📌 Serial Number: {record_id}\n"
@@ -197,4 +194,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
