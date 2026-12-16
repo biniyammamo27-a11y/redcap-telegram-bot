@@ -132,11 +132,9 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             model="gemini-3.5-flash-lite",
             contents=[img, BASE_PROMPT]
         )
-        
-        raw_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
+                raw_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
         extracted_data = json.loads(raw_text)
-        extracted_data["redcap_data_access_group"] = DATA_ACCESS_GROUP
-        
+
         # ገጽ 1 መሆኑን ወይም ገጽ 2 መሆኑን መለየት
         is_page_1 = any(k in extracted_data for k in ["first_name", "father_name", "ephi_cbs_id", "region_birth", "sex"])
         
