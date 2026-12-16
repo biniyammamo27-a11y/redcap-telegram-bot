@@ -127,6 +127,29 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📌 Serial Number ከ 425-711 ቀጥሎ (425-712...) በራሱ እየሰጠ፣ Section A ሙሉ መረጃዎችንና Tick የተደረጉትን በትክክል ሞልቶ Complete (አረንጓዴ) ያደርጋል!"
     )
 
+def resolve_dropdown_code(field_name, raw_val):
+    if not SCHEMA_TEXT:
+        return raw_val
+    for line in SCHEMA_TEXT.splitlines():
+        if f"] {field_name} (" in line and "| Choices:" in line:
+            choices_part = line.split("| Choices:")[1].strip()
+            valid_keys = {}
+            for item in choices_part.split("|"):
+                if "," in item:
+                    k, v = item.split(",", 1)
+                    k, v = k.strip(), v.strip()
+                    valid_keys[k] = k
+                    valid_keys[v.lower()] = k
+            if raw_val in valid_keys:
+                return valid_keys[raw_val]
+            if raw_val.lower() in valid_keys:
+                return valid_keys[raw_val.lower()]
+            for label_lower, k in valid_keys.items():
+                if raw_val.lower() in label_lower or label_lower in raw_val.lower():
+                    return k
+            return None
+    return raw_val
+
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     status_msg = await update.message.reply_text("⏳ ፎቶውን በጥልቀት እያነበብኩ ነው... እባክዎ ትንሽ ይጠብቁ።")
@@ -168,7 +191,9 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if digits_only:
                     cleaned_data[k] = digits_only
             else:
-                cleaned_data[k] = val_str
+                resolved = resolve_dropdown_code(k, val_str)
+                if resolved is not None:
+                    cleaned_data[k] = resolved
 
         section_a_markers = ["first_name", "father_name", "mother_name", "ephi_cbs_id", "region_birth"]
         is_first_part = any(k in cleaned_data for k in section_a_markers)
