@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import requests
@@ -17,16 +18,15 @@ REDCAP_API_TOKEN = os.environ.get("REDCAP_API_TOKEN")
 
 REDCAP_API_URL = "https://" + "cbs.ephi.gov.et" + "/redcap/api/"
 
-# በቋሚነት የሚሰራ የ Gemini Client (እንዳይዘጋ ከላይ የተፈጠረ)
 gemini_client = genai.Client(api_key=GEMINI_API_KEY)
-
-# REDCap የሰጠውን የመጨረሻ Serial Number ለማስታወስ
 USER_LAST_RECORD = {}
+NUMERIC_FIELDS = set()
 
 # ==========================================
 # 2. ከ REDCap API በቀጥታ Data Dictionary (Sections A-K) ማምጣት
 # ==========================================
 def fetch_redcap_metadata():
+    global NUMERIC_FIELDS
     try:
         payload = {
             "token": REDCAP_API_TOKEN,
@@ -41,16 +41,21 @@ def fetch_redcap_metadata():
             for f in fields:
                 form_name = f.get("form_name", "")
                 field_type = f.get("field_type", "")
+                val_type = f.get("text_validation_type_or_show_slider_number", "")
+                var_name = f.get("field_name", "")
+                
+                if val_type in ["integer", "number"]:
+                    NUMERIC_FIELDS.add(var_name)
+                    
                 if form_name.startswith("l_") or field_type == "descriptive":
                     continue
-                var_name = f.get("field_name", "")
                 label = f.get("field_label", "").replace("\n", " ").strip()
                 choices = f.get("select_choices_or_calculations", "").strip()
                 if choices:
                     schema_lines.append(f"[{form_name}] {var_name} ({field_type}) | {label} | Choices: {choices}")
                 else:
                     schema_lines.append(f"[{form_name}] {var_name} ({field_type}) | {label}")
-            print(f"✅ {len(schema_lines)} የ REDCap ፊልዶች (Sections A-K) ተጭነዋል።")
+            print(f"✅ {len(schema_lines)} የ REDCap ፊልዶች ተጭነዋል።")
             return "\n".join(schema_lines)
     except Exception as e:
         print(f"⚠️ Metadata ማምጣት አልተቻለም፦ {e}")
@@ -66,10 +71,10 @@ Analyze the provided paper form image carefully. This form has 2 pages:
 
 RULES FOR EXTRACTION:
 1. Extract ALL handwritten text, dates (keep E.C. dates in dd/mm/yyyy format), numbers, and ALL circled, ticked (✓), or marked choices.
-2. Match each answered question to its exact REDCap `field_name` from the Data Dictionary below.
-3. For `radio`, `dropdown`, and `yesno` fields, return ONLY the coded numeric/string key (e.g., "1", "2", "10").
-4. For `checkbox` fields (like `oi`), return the extended REDCap format `variable___code` set to `"1"` for every checked/circled option (e.g., `"oi___5": "1"`).
-5. Pay special attention to conditional fields (Region -> Zone -> Woreda -> Town/Facility). Match the exact numeric code for the written Region, Zone, Woreda, and Health Facility.
+2. NEVER extract printed table headers like "≥ 15" or "< 15" as field values. Only extract actual handwritten numbers or marked answers.
+3. Match each answered question to its exact REDCap `field_name` from the Data Dictionary below.
+4. For `radio`, `dropdown`, and `yesno` fields, return ONLY the coded numeric/string key (e.g., "1", "2", "10").
+5. For `checkbox` fields (like `oi`), return the extended REDCap format `variable___code` set to `"1"` for every checked/circled option (e.g., `"oi___5": "1"`).
 6. Do NOT include `record_id` in the output JSON; REDCap will auto-generate it.
 7. Omit any field that is blank, unanswered, or not visible on this page.
 8. Return ONLY a raw, valid JSON object with no markdown formatting or explanation.
@@ -104,26 +109,48 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         photo_file = await update.message.photo[-1].get_file()
         await photo_file.download_to_drive(photo_path)
         
+        response = None
         with Image.open(photo_path) as img:
-            response = gemini_client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=[img, BASE_PROMPT]
-            )
-        
+            for model_name in ["gemini-3.5-flash-lite", "gemini-2.5-flash"]:
+                try:
+                    response = gemini_client.models.generate_content(
+                        model=model_name,
+                        contents=[img, BASE_PROMPT]
+                    )
+                    break
+                except Exception:
+                    time.sleep(2)
+                    
+        if not response:
+            await status_msg.edit_text("⚠️ የ AI ሰርቨር አሁን ተጨናንቋል። እባክዎ ከ30 ሰከንድ በኋላ ፎቶውን እንደገና ይላኩ።")
+            return
+            
         raw_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
         extracted_data = json.loads(raw_text)
         extracted_data.pop("record_id", None)
         
-        is_page_1 = any(k in extracted_data for k in ["first_name", "father_name", "ephi_cbs_id", "region_birth"])
+        # ቁጥር ብቻ የሚፈልጉ ፊልዶችን ማጣራት (≥ 15 ወይም ጽሁፍ ካለ ማጥፋት)
+        cleaned_data = {}
+        for k, v in extracted_data.items():
+            val_str = str(v).strip()
+            if not val_str:
+                continue
+            if k in NUMERIC_FIELDS:
+                if val_str.isdigit():
+                    cleaned_data[k] = val_str
+            else:
+                cleaned_data[k] = val_str
+                
+        is_page_1 = any(k in cleaned_data for k in ["first_name", "father_name", "ephi_cbs_id", "region_birth"])
         
         if update.message.caption and update.message.caption.strip():
-            extracted_data["record_id"] = update.message.caption.strip()
+            cleaned_data["record_id"] = update.message.caption.strip()
             auto_num = "false"
         elif not is_page_1 and user_id in USER_LAST_RECORD:
-            extracted_data["record_id"] = USER_LAST_RECORD[user_id]
+            cleaned_data["record_id"] = USER_LAST_RECORD[user_id]
             auto_num = "false"
         else:
-            extracted_data["record_id"] = "1"
+            cleaned_data["record_id"] = "1"
             auto_num = "true"
 
         payload = {
@@ -134,7 +161,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "type": "flat",
             "overwriteBehavior": "normal",
             "forceAutoNumber": auto_num,
-            "data": json.dumps([extracted_data]),
+            "data": json.dumps([cleaned_data]),
             "returnContent": "ids",
             "returnFormat": "json"
         }
@@ -143,10 +170,10 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         if r.status_code == 200 and r.text.strip().startswith('['):
             assigned_ids = json.loads(r.text)
-            assigned_id = assigned_ids[0] if assigned_ids else extracted_data.get("record_id")
+            assigned_id = assigned_ids[0] if assigned_ids else cleaned_data.get("record_id")
             USER_LAST_RECORD[user_id] = assigned_id
             
-            field_count = len(extracted_data) - 1
+            field_count = len(cleaned_data) - 1
             page_label = "ገጽ 1 (Sections A–E 1-6)" if is_page_1 else "ገጽ 2 (Sections E 7–K)"
             next_step = "👉 አሁን ገጽ 2ን (E 7–K) ፎቶ አንስተው ይላኩ፤ በራሱ እዚያው ቁጥር ላይ ይጨምረዋል።" if is_page_1 else "🎉 የዚህ ታካሚ ሙሉ ፎርም ተጠናቋል! አዲስ ታካሚ ለመጀመር ቀጣዩን ገጽ 1 ይላኩ።"
             
