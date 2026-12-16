@@ -17,6 +17,9 @@ REDCAP_API_TOKEN = os.environ.get("REDCAP_API_TOKEN")
 
 REDCAP_API_URL = "https://" + "cbs.ephi.gov.et" + "/redcap/api/"
 
+# በቋሚነት የሚሰራ የ Gemini Client (እንዳይዘጋ ከላይ የተፈጠረ)
+gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+
 # REDCap የሰጠውን የመጨረሻ Serial Number ለማስታወስ
 USER_LAST_RECORD = {}
 
@@ -101,11 +104,11 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         photo_file = await update.message.photo[-1].get_file()
         await photo_file.download_to_drive(photo_path)
         
-        img = Image.open(photo_path)
-        response = genai.Client(api_key=GEMINI_API_KEY).models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=[img, BASE_PROMPT]
-        )
+        with Image.open(photo_path) as img:
+            response = gemini_client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=[img, BASE_PROMPT]
+            )
         
         raw_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
         extracted_data = json.loads(raw_text)
@@ -113,7 +116,6 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         is_page_1 = any(k in extracted_data for k in ["first_name", "father_name", "ephi_cbs_id", "region_birth"])
         
-        # ገጽ 2 ከሆነ እና የገጽ 1 ቁጥር ካለ REDCap የሰጠውን ያንኑ ቁጥር መጠቀም
         if update.message.caption and update.message.caption.strip():
             extracted_data["record_id"] = update.message.caption.strip()
             auto_num = "false"
@@ -121,7 +123,6 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             extracted_data["record_id"] = USER_LAST_RECORD[user_id]
             auto_num = "false"
         else:
-            # ገጽ 1 ከሆነ REDCap ራሱ አዲስ ቁጥር እንዲሰጠው ማድረግ
             extracted_data["record_id"] = "1"
             auto_num = "true"
 
@@ -169,7 +170,7 @@ def main():
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
-    print("ቦቱ REDCap ራሱ ቁጥር እንዲሰጥ ተደርጎ ተዘጋጅቷል...")
+    print("ቦቱ ዝግጁ ነው...")
     app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
