@@ -15,11 +15,9 @@ TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 REDCAP_API_TOKEN = os.environ.get("REDCAP_API_TOKEN")
 
-REDCAP_API_URL = "https://ephi.gov.et"
+REDCAP_API_URL = "https://" + "cbs.ephi.gov.et" + "/redcap/api/"
 
-client = genai.Client(api_key=GEMINI_API_KEY)
-
-# የመጨረሻውን የታካሚ Serial Number (record_id) ለማስታወስ
+# REDCap የሰጠውን የመጨረሻ Serial Number ለማስታወስ
 USER_LAST_RECORD = {}
 
 # ==========================================
@@ -57,35 +55,11 @@ def fetch_redcap_metadata():
 
 SCHEMA_TEXT = fetch_redcap_metadata()
 
-def get_next_record_id():
-    try:
-        payload = {
-            "token": REDCAP_API_TOKEN,
-            "content": "record",
-            "format": "json",
-            "type": "flat",
-            "fields": "record_id",
-            "returnFormat": "json"
-        }
-        r = requests.post(REDCAP_API_URL, data=payload, timeout=20)
-        if r.status_code == 200:
-            records = r.json()
-            nums = []
-            for rec in records:
-                rid = str(rec.get("record_id", ""))
-                digits = "".join(filter(str.isdigit, rid))
-                if digits:
-                    nums.append(int(digits))
-            return str(max(nums) + 1) if nums else "1"
-    except Exception:
-        pass
-    return "1"
-
 BASE_PROMPT = f"""
 You are an expert medical data entry assistant for the Ethiopia HIV Case Reporting Surveillance form (REDCap PID 13).
 Analyze the provided paper form image carefully. This form has 2 pages:
-- Page 1 contains Sections A, B, C, D, and Section E (Questions 1 to 6). Look at the top of Page 1 for "HIV Case Report Serial Number" (`record_id`) and "HIV CS ID" (`ephi_cbs_id`).
-- Page 2 contains Section E (Questions 7 to 12) through Section K.
+- Page 1 contains Sections A (Client Identification: Name, Father Name, HIV CS ID, Birth place), Section B (Facility Info), Section C (Index Testing), Section D (Demographic Info), and Section E (Questions 1 to 6).
+- Page 2 contains Section E (Questions 7 to 12), Section F (HIV Testing History), Section G (HIV Diagnosed Info), Section H (RITA), Section I (Clinical Info/WHO Stage/CD4), Section J (ART Initiation/ICT), and Section K (Data Management Info).
 
 RULES FOR EXTRACTION:
 1. Extract ALL handwritten text, dates (keep E.C. dates in dd/mm/yyyy format), numbers, and ALL circled, ticked (✓), or marked choices.
@@ -93,8 +67,9 @@ RULES FOR EXTRACTION:
 3. For `radio`, `dropdown`, and `yesno` fields, return ONLY the coded numeric/string key (e.g., "1", "2", "10").
 4. For `checkbox` fields (like `oi`), return the extended REDCap format `variable___code` set to `"1"` for every checked/circled option (e.g., `"oi___5": "1"`).
 5. Pay special attention to conditional fields (Region -> Zone -> Woreda -> Town/Facility). Match the exact numeric code for the written Region, Zone, Woreda, and Health Facility.
-6. Omit any field that is blank, unanswered, or not visible on this page.
-7. Return ONLY a raw, valid JSON object with no markdown formatting or explanation.
+6. Do NOT include `record_id` in the output JSON; REDCap will auto-generate it.
+7. Omit any field that is blank, unanswered, or not visible on this page.
+8. Return ONLY a raw, valid JSON object with no markdown formatting or explanation.
 
 REDCAP DATA DICTIONARY (SECTIONS A TO K):
 {SCHEMA_TEXT}
@@ -114,40 +89,41 @@ def start_health_server():
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "ሰላም! የ HIV Case Report ፎርም ገጾችን (ገጽ 1፡ A–E 1-6 እና ገጽ 2፡ E 7–K) ፎቶ አንስተው ይላኩልኝ።\n"
-        "📌 መጀመሪያ ገጽ 1ን ይላኩ፣ ቀጥለው ገጽ 2ን ሲልኩ በራሱ ከገጽ 1 ጋር ያገናኘዋል!"
+        "📌 REDCap ራሱ ቁጥር እየሰጠ በቀጥታ ያስገባል!"
     )
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     status_msg = await update.message.reply_text("⏳ ፎቶውን በጥልቀት እያነበብኩ ነው... እባክዎ ትንሽ ይጠብቁ።")
     photo_path = f"temp_{update.message.message_id}.jpg"
-
+    
     try:
         photo_file = await update.message.photo[-1].get_file()
         await photo_file.download_to_drive(photo_path)
-
+        
         img = Image.open(photo_path)
-        response = client.models.generate_content(
+        response = genai.Client(api_key=GEMINI_API_KEY).models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=[img, BASE_PROMPT]
         )
-
+        
         raw_text = response.text.strip().removeprefix("```json").removesuffix("```").strip()
         extracted_data = json.loads(raw_text)
-
-        is_page_1 = any(k in extracted_data for k in ["first_name", "father_name", "ephi_cbs_id", "region_birth", "sex"])
-
+        extracted_data.pop("record_id", None)
+        
+        is_page_1 = any(k in extracted_data for k in ["first_name", "father_name", "ephi_cbs_id", "region_birth"])
+        
+        # ገጽ 2 ከሆነ እና የገጽ 1 ቁጥር ካለ REDCap የሰጠውን ያንኑ ቁጥር መጠቀም
         if update.message.caption and update.message.caption.strip():
-            record_id = update.message.caption.strip()
-        elif "record_id" in extracted_data and extracted_data["record_id"]:
-            record_id = str(extracted_data["record_id"]).strip()
+            extracted_data["record_id"] = update.message.caption.strip()
+            auto_num = "false"
         elif not is_page_1 and user_id in USER_LAST_RECORD:
-            record_id = USER_LAST_RECORD[user_id]
+            extracted_data["record_id"] = USER_LAST_RECORD[user_id]
+            auto_num = "false"
         else:
-            record_id = get_next_record_id()
-
-        extracted_data["record_id"] = record_id
-        USER_LAST_RECORD[user_id] = record_id
+            # ገጽ 1 ከሆነ REDCap ራሱ አዲስ ቁጥር እንዲሰጠው ማድረግ
+            extracted_data["record_id"] = "1"
+            auto_num = "true"
 
         payload = {
             "token": REDCAP_API_TOKEN,
@@ -156,22 +132,26 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "format": "json",
             "type": "flat",
             "overwriteBehavior": "normal",
-            "forceAutoNumber": "false",
+            "forceAutoNumber": auto_num,
             "data": json.dumps([extracted_data]),
-            "returnContent": "count",
+            "returnContent": "ids",
             "returnFormat": "json"
         }
-
+        
         r = requests.post(REDCAP_API_URL, data=payload, timeout=30)
-
-        if r.status_code == 200 and "count" in r.text:
+        
+        if r.status_code == 200 and r.text.strip().startswith('['):
+            assigned_ids = json.loads(r.text)
+            assigned_id = assigned_ids[0] if assigned_ids else extracted_data.get("record_id")
+            USER_LAST_RECORD[user_id] = assigned_id
+            
             field_count = len(extracted_data) - 1
             page_label = "ገጽ 1 (Sections A–E 1-6)" if is_page_1 else "ገጽ 2 (Sections E 7–K)"
-            next_step = "👉 አሁን ገጽ 2ን (E 7–K) ፎቶ አንስተው ይላኩ፤ በራሱ ከዚህ ጋር ያገናኘዋል።" if is_page_1 else "🎉 የዚህ ታካሚ ሙሉ ፎርም ተጠናቋል! አዲስ ታካሚ ለመጀመር ቀጣዩን ገጽ 1 ይላኩ።"
-
+            next_step = "👉 አሁን ገጽ 2ን (E 7–K) ፎቶ አንስተው ይላኩ፤ በራሱ እዚያው ቁጥር ላይ ይጨምረዋል።" if is_page_1 else "🎉 የዚህ ታካሚ ሙሉ ፎርም ተጠናቋል! አዲስ ታካሚ ለመጀመር ቀጣዩን ገጽ 1 ይላኩ።"
+            
             await status_msg.edit_text(
                 f"✅ {page_label} በተሳካ ሁኔታ ወደ REDCap (add11) ገብቷል!\n"
-                f"📌 Serial Number: {record_id}\n"
+                f"📌 REDCap የሰጠው Serial Number: {assigned_id}\n"
                 f"📊 የተሞሉ ፊልዶች ብዛት: {field_count}\n\n"
                 f"{next_step}"
             )
@@ -189,7 +169,7 @@ def main():
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
-    print("ቦቱ ገጽ 1 (A-E 1-6) እና ገጽ 2 (E 7-K) ለማንበብ ዝግጁ ነው...")
+    print("ቦቱ REDCap ራሱ ቁጥር እንዲሰጥ ተደርጎ ተዘጋጅቷል...")
     app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
