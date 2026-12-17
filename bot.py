@@ -129,15 +129,46 @@ def resolve_dropdown_code(field_name, raw_val):
             return k
     return None
 
+def build_preview_message(user_id):
+    sub = PENDING_SUBMISSIONS[user_id]
+    cleaned_data = sub["data"]
+    record_id = sub["record_id"]
+    
+    keys_order = [k for k in cleaned_data.keys() if k != "record_id" and not k.endswith("_complete")]
+    sub["keys_order"] = keys_order
+    
+    preview_lines = list()
+    for idx, k in enumerate(keys_order, start=1):
+        v = cleaned_data[k]
+        label = FIELD_LABELS.get(k, k)
+        display_val = FIELD_CHOICES.get(k, {}).get(v, v)
+        preview_lines.append(f"{idx}. {label}: {display_val}")
+        
+    preview_text = "\n".join(preview_lines) if preview_lines else "⚠️ ምንም የተሞላ ፊልድ አልተገኘም።"
+    
+    keyboard = [
+        [
+            InlineKeyboardButton("✅ አስገባ (Confirm)", callback_data="confirm_submit"),
+            InlineKeyboardButton("❌ ሰርዝ (Cancel)", callback_data="cancel_submit")
+        ]
+    ]
+    text = (
+        f"📋 የተነበበውን መረጃ ያረጋግጡ (Serial: {record_id})፦\n\n"
+        f"{preview_text}\n\n"
+        f"✏️ የተሳሳተ ካለ ቁጥሩን ጠቅሰው ያርሙ (ለምሳሌ፡ 2 = Abebe ብለው ይላኩ)፤\n"
+        f"ትክክል ከሆነ '✅ አስገባ' የሚለውን ይጫኑ፦"
+    )
+    return text, InlineKeyboardMarkup(keyboard)
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "ሰላም! ፎርሙን በ 5 ቅርብ ፎቶዎች ከፋፍለው ይላኩልኝ፦\n"
-        "1️⃣ Sections A – C (አዲስ Serial Number ይሰጣል)\n"
+        "1️⃣ Sections A – C\n"
         "2️⃣ Sections D – E (1–6)\n"
         "3️⃣ Sections E (7–12) – F\n"
         "4️⃣ Sections G – I\n"
         "5️⃣ Sections J – K\n\n"
-        "💡 ሁሉንም 5 ክፍሎች በአንድ ታካሚ Serial Number ስር በራሱ ያገናኛቸዋል!"
+        "✏️ ቦቱ ያነበበውን ሲያሳይዎት የተሳሳተ ካለ ቁጥሩን ጠቅሰው (ለምሳሌ 1 = Abebe) ማረም ይችላሉ!"
     )
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -191,7 +222,6 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if resolved is not None:
                     cleaned_data[k] = resolved
 
-        # ክፍል 1 (Sections A-C) መሆኑን መለየት
         section_ac_markers = ["first_name", "father_name", "mother_name", "ephi_cbs_id", "region_birth"]
         is_chunk_1 = any(k in cleaned_data for k in section_ac_markers)
 
@@ -213,42 +243,51 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for form_name in ALL_FORMS:
             cleaned_data[f"{form_name}_complete"] = "2"
 
-        preview_lines = list()
-        for k, v in cleaned_data.items():
-            if k == "record_id" or k.endswith("_complete"):
-                continue
-            label = FIELD_LABELS.get(k, k)
-            display_val = FIELD_CHOICES.get(k, {}).get(v, v)
-            preview_lines.append(f"• {label}: {display_val}")
-
-        preview_text = "\n".join(preview_lines) if preview_lines else "⚠️ ምንም የተሞላ ፊልድ አልተገኘም።"
-
         PENDING_SUBMISSIONS[user_id] = {
             "data": cleaned_data,
             "record_id": record_id,
             "is_chunk_1": is_chunk_1
         }
 
-        keyboard = [
-            [
-                InlineKeyboardButton("✅ አስገባ (Confirm)", callback_data="confirm_submit"),
-                InlineKeyboardButton("❌ ሰርዝ (Cancel)", callback_data="cancel_submit")
-            ]
-        ]
-        reply_markup = InlineKeyboardMarkup(keyboard)
-
-        await status_msg.edit_text(
-            f"📋 የተነበበውን መረጃ ያረጋግጡ (Serial: {record_id})፦\n\n"
-            f"{preview_text}\n\n"
-            f"ትክክል ከሆነ ከታች '✅ አስገባ' የሚለውን ይጫኑ፦",
-            reply_markup=reply_markup
-        )
+        text, reply_markup = build_preview_message(user_id)
+        await status_msg.edit_text(text, reply_markup=reply_markup)
 
     except Exception as e:
         await status_msg.edit_text(f"❌ ስህተት ተፈጥሯል፦ {str(e)}")
     finally:
         if os.path.exists(photo_path):
             os.remove(photo_path)
+
+async def handle_edit_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id not in PENDING_SUBMISSIONS:
+        return
+    msg_text = update.message.text.strip()
+    if "=" not in msg_text:
+        return
+        
+    left, right = msg_text.split("=", 1)
+    idx_str = left.strip()
+    new_val = right.strip()
+    
+    if not idx_str.isdigit():
+        return
+        
+    idx = int(idx_str) - 1
+    sub = PENDING_SUBMISSIONS[user_id]
+    keys_order = sub.get("keys_order", list())
+    
+    if 0 <= idx < len(keys_order):
+        field_key = keys_order[idx]
+        if field_key in NUMERIC_FIELDS:
+            digits = "".join(filter(str.isdigit, new_val))
+            sub["data"][field_key] = digits if digits else new_val
+        else:
+            resolved = resolve_dropdown_code(field_key, new_val)
+            sub["data"][field_key] = resolved if resolved is not None else new_val
+            
+        text, reply_markup = build_preview_message(user_id)
+        await update.message.reply_text(f"✏️ ቁጥር {idx + 1} ታርሟል!\n\n{text}", reply_markup=reply_markup)
 
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -287,8 +326,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             USER_LAST_RECORD[user_id] = record_id
             await query.edit_message_text(
                 f"✅ በተሳካ ሁኔታ ወደ `{record_id}` ገብቷል!\n"
-                f"👉 ቀጣዩን ክፍል (Section) ፎቶ አንስተው ይላኩ፤ በራሱ እዚያው `{record_id}` ላይ ይጨምረዋል።\n"
-                f"*(ሁሉንም 5 ክፍሎች ከጨረሱ አዲስ ታካሚ Section A–C ይላኩ)*።"
+                f"👉 ቀጣዩን ክፍል (Section) ፎቶ አንስተው ይላኩ፤ በራሱ እዚያው `{record_id}` ላይ ይጨምረዋል።"
             )
         else:
             await query.edit_message_text(f"⚠️ REDCap ስህተት አሳይቷል፦\n{r.text}")
@@ -297,6 +335,7 @@ threading.Thread(target=start_health_server, daemon=True).start()
 app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
 app.add_handler(CommandHandler("start", start))
 app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, handle_photo))
+app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_edit_text))
 app.add_handler(CallbackQueryHandler(button_callback))
-print("ቦቱ በ 5 ክፍል ቅርብ ፎቶዎች 100% ትክክለኛ መረጃ ለማስገባት ዝግጁ ነው...")
+print("ቦቱ ከ Edit ማስተካከያ ጋር ዝግጁ ነው...")
 app.run_polling(drop_pending_updates=True)
