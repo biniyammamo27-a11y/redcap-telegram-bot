@@ -257,7 +257,6 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     finally:
         if os.path.exists(photo_path):
             os.remove(photo_path)
-
 async def handle_edit_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     if user_id not in PENDING_SUBMISSIONS:
