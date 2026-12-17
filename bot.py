@@ -259,10 +259,45 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             os.remove(photo_path)
 async def handle_edit_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    if user_id not in PENDING_SUBMISSIONS:
-        return
     msg_text = update.message.text.strip()
-    if "=" not in msg_text:
+    lower_msg = msg_text.lower()
+
+    if "edit" in lower_msg and "=" not in msg_text:
+        parts = lower_msg.replace("edit", "").strip().split()
+        target_id = parts[0].upper() if parts else ""
+        if not target_id.startswith("425-"):
+            await update.message.reply_text("ℹ️ የገባ መረጃን ለማረም Serial Number ጠቅሰው ይላኩ (ለምሳሌ፡ `425-717 edit`)።")
+            return
+
+        status = await update.message.reply_text(f"⏳ `{target_id}` ን ከ REDCap እያመጣሁ ነው...")
+        payload = {
+            "token": REDCAP_API_TOKEN,
+            "content": "record",
+            "format": "json",
+            "type": "flat",
+            "records[0]": target_id,
+            "returnFormat": "json"
+        }
+        r = requests.post(REDCAP_API_URL, data=payload, timeout=30)
+        if r.status_code == 200 and r.text.strip().startswith("["):
+            records = r.json()
+            if not records:
+                await status.edit_text(f"❌ `{target_id}` በ REDCap ውስጥ አልተገኘም።")
+                return
+            rec_data = {k: str(v).strip() for k, v in records[0].items() if str(v).strip() != ""}
+            rec_data["record_id"] = target_id
+            PENDING_SUBMISSIONS[user_id] = {
+                "data": rec_data,
+                "record_id": target_id,
+                "is_chunk_1": False
+            }
+            text, reply_markup = build_preview_message(user_id)
+            await status.edit_text(text, reply_markup=reply_markup)
+        else:
+            await status.edit_text(f"⚠️ ከ REDCap ማምጣት አልተቻለም፦\n{r.text}")
+        return
+
+    if user_id not in PENDING_SUBMISSIONS or "=" not in msg_text:
         return
 
     sub = PENDING_SUBMISSIONS[user_id]
@@ -349,5 +384,5 @@ app.add_handler(CommandHandler("start", start))
 app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, handle_photo))
 app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_edit_text))
 app.add_handler(CallbackQueryHandler(button_callback))
-print("ቦቱ ከብዙ ማረሚያ ቁልፍ ጋር ዝግጁ ነው...")
+print("ቦቱ ዝግጁ ነው...")
 app.run_polling(drop_pending_updates=True)
