@@ -6,6 +6,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 import requests
 from PIL import Image
 from google import genai
+from google.genai import types
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 
@@ -96,16 +97,14 @@ def get_next_serial_number():
     return f"{prefix}{last_num + 1}"
 
 BASE_PROMPT = (
-    "You are a forensic-level medical data entry specialist for the Ethiopia HIV Case Reporting Surveillance form (REDCap PID 13).\n"
-    "Examine the handwritten English text, numbers, dates, circled options, and ticked (✓ / X) checkboxes with 100% precision.\n\n"
-    "STRICT RULES:\n"
-    "1. HANDWRITTEN TEXT & NAMES: Read every handwritten English letter carefully (do not guess or autocorrect Ethiopian names; transcribe exact letters written in pen).\n"
-    "2. DATES (CRITICAL): Copy EVERY written date EXACTLY as written on the paper (e.g., if written 12/04/2018, output '12/04/2018' or '12-04-2018' matching the field format). NEVER convert Ethiopian Calendar (E.C.) dates to Gregorian!\n"
-    "3. TICKS (✓) & CIRCLES (O): Look closely at every radio/checkbox option. Only select an option if there is a clear pen tick (✓), X, dot, or circle on it. Map it to the exact numeric code from Choices.\n"
-    "4. CHECKBOXES: For checkbox fields (e.g., `oi`), return `field___code: '1'` ONLY for ticked options.\n"
-    "5. DO NOT HALLUCINATE: If a box or line is blank or has no pen mark, DO NOT include it in the JSON. Never extract printed headers like '≥ 15' or '< 15'.\n"
-    "6. Do NOT include `record_id` in the JSON.\n"
-    "7. Return ONLY raw JSON without markdown.\n\n"
+    "You are a zero-guessing, forensic-level medical data entry assistant for the Ethiopia HIV Case Reporting Surveillance form (REDCap PID 13).\n"
+    "The user is sending zoomed-in photos in 5 specific chunks: (1) Sections A-C, (2) Sections D-E1-6, (3) Sections E7-F, (4) Sections G-I, or (5) Sections J-K.\n\n"
+    "STRICT ANTI-HALLUCINATION & ACCURACY RULES:\n"
+    "1. ZERO GUESSING: Extract ONLY what is visibly written in pen or clearly ticked (✓ / X) / circled (O) in THIS specific cropped photo. If a field is not in this photo or is blank, DO NOT include it.\n"
+    "2. EXACT PEN TRANSCRIPTION: Read every handwritten English letter and number carefully without autocorrecting Ethiopian names.\n"
+    "3. EXACT DATES (E.C.): Copy written dates (e.g., 12/04/2018) verbatim as written on the paper. NEVER convert to Gregorian.\n"
+    "4. TICKS & CIRCLES: Map ticked/circled options strictly to their numeric key from Choices. For checkboxes (e.g., `oi`), return `field___code: '1'` ONLY for ticked options.\n"
+    "5. Do NOT include `record_id` in the JSON. Return ONLY raw valid JSON.\n\n"
     "REDCAP DATA DICTIONARY:\n" + SCHEMA_TEXT
 )
 
@@ -113,7 +112,7 @@ class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"REDCap Pro Verification Bot is Running")
+        self.wfile.write(b"REDCap 5-Chunk Precision Bot is Running")
 
 def start_health_server():
     port = int(os.environ.get("PORT", 10000))
@@ -132,13 +131,18 @@ def resolve_dropdown_code(field_name, raw_val):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "ሰላም! የ HIV Case Report ፎርም ፎቶ አንስተው ይላኩልኝ።\n"
-        "📌 ቦቱ ያነበበውን መረጃ መጀመሪያ ያሳይዎታል፤ እርስዎ '✅ አስገባ' ሲሉት ብቻ ወደ REDCap (add11) ያስገባል!\n"
-        "💡 ጥራቱ እንዳይቀንስ በ 📎 (Clip) -> File አድርገው ይላኩ።"
+        "ሰላም! ፎርሙን በ 5 ቅርብ ፎቶዎች ከፋፍለው ይላኩልኝ፦\n"
+        "1️⃣ Sections A – C (አዲስ Serial Number ይሰጣል)\n"
+        "2️⃣ Sections D – E (1–6)\n"
+        "3️⃣ Sections E (7–12) – F\n"
+        "4️⃣ Sections G – I\n"
+        "5️⃣ Sections J – K\n\n"
+        "💡 ሁሉንም 5 ክፍሎች በአንድ ታካሚ Serial Number ስር በራሱ ያገናኛቸዋል!"
     )
+
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    status_msg = await update.message.reply_text("⏳ በእስክሪብቶ የተጻፈውን እያነበብኩ ነው... እባክዎ ትንሽ ይጠብቁ።")
+    status_msg = await update.message.reply_text("⏳ ቅርብ ፎቶውን በጥንቃቄ እያነበብኩ ነው... እባክዎ ትንሽ ይጠብቁ።")
     photo_path = f"temp_{update.message.message_id}.jpg"
 
     try:
@@ -155,7 +159,8 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 try:
                     response = gemini_client.models.generate_content(
                         model=model_name,
-                        contents=[img, BASE_PROMPT]
+                        contents=[img, BASE_PROMPT],
+                        config=types.GenerateContentConfig(temperature=0.0)
                     )
                     break
                 except Exception as err:
@@ -186,14 +191,15 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if resolved is not None:
                     cleaned_data[k] = resolved
 
-        section_a_markers = ["first_name", "father_name", "mother_name", "ephi_cbs_id", "region_birth"]
-        is_first_part = any(k in cleaned_data for k in section_a_markers)
+        # ክፍል 1 (Sections A-C) መሆኑን መለየት
+        section_ac_markers = ["first_name", "father_name", "mother_name", "ephi_cbs_id", "region_birth"]
+        is_chunk_1 = any(k in cleaned_data for k in section_ac_markers)
 
         if update.message.caption and update.message.caption.strip():
             record_id = update.message.caption.strip()
-        elif not is_first_part and user_id in USER_LAST_RECORD:
+        elif not is_chunk_1 and user_id in USER_LAST_RECORD:
             record_id = USER_LAST_RECORD[user_id]
-        elif not is_first_part:
+        elif not is_chunk_1:
             last_created = get_next_serial_number()
             prefix, num = last_created.split("-")
             record_id = f"{prefix}{int(num) - 1}"
@@ -207,8 +213,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for form_name in ALL_FORMS:
             cleaned_data[f"{form_name}_complete"] = "2"
 
-        # ለተጠቃሚው የሚታይ የማረጋገጫ ዝርዝር ማዘጋጀት
-        preview_lines = []
+        preview_lines = list()
         for k, v in cleaned_data.items():
             if k == "record_id" or k.endswith("_complete"):
                 continue
@@ -216,14 +221,12 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             display_val = FIELD_CHOICES.get(k, {}).get(v, v)
             preview_lines.append(f"• {label}: {display_val}")
 
-        preview_text = "\n".join(preview_lines[:25])
-        if len(preview_lines) > 25:
-            preview_text += f"\n... እና ሌሎች {len(preview_lines) - 25} ፊልዶች"
+        preview_text = "\n".join(preview_lines) if preview_lines else "⚠️ ምንም የተሞላ ፊልድ አልተገኘም።"
 
         PENDING_SUBMISSIONS[user_id] = {
             "data": cleaned_data,
             "record_id": record_id,
-            "is_first_part": is_first_part
+            "is_chunk_1": is_chunk_1
         }
 
         keyboard = [
@@ -265,7 +268,6 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         cleaned_data = submission["data"]
         record_id = submission["record_id"]
-        is_first_part = submission["is_first_part"]
 
         payload = {
             "token": REDCAP_API_TOKEN,
@@ -283,15 +285,10 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         r = requests.post(REDCAP_API_URL, data=payload, timeout=30)
         if r.status_code == 200 and record_id in r.text:
             USER_LAST_RECORD[user_id] = record_id
-            next_msg = (
-                f"👉 አሁን ቀጣዩን ገጽ (Section E 7–K) ይላኩ፤ በራሱ `{record_id}` ላይ ይጨምረዋል።"
-                if is_first_part else
-                f"🎉 የ `{record_id}` ሙሉ ፎርም ተጠናቋል (Complete ሆኗል)!"
-            )
             await query.edit_message_text(
-                f"✅ በተሳካ ሁኔታ ወደ REDCap (add11) ገብቷል!\n"
-                f"📌 Serial Number: {record_id}\n"
-                f"🟢 ሁኔታ: Complete\n\n{next_msg}"
+                f"✅ በተሳካ ሁኔታ ወደ `{record_id}` ገብቷል!\n"
+                f"👉 ቀጣዩን ክፍል (Section) ፎቶ አንስተው ይላኩ፤ በራሱ እዚያው `{record_id}` ላይ ይጨምረዋል።\n"
+                f"*(ሁሉንም 5 ክፍሎች ከጨረሱ አዲስ ታካሚ Section A–C ይላኩ)*።"
             )
         else:
             await query.edit_message_text(f"⚠️ REDCap ስህተት አሳይቷል፦\n{r.text}")
@@ -301,5 +298,5 @@ app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
 app.add_handler(CommandHandler("start", start))
 app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, handle_photo))
 app.add_handler(CallbackQueryHandler(button_callback))
-print("ቦቱ ከማረጋገጫ ቁልፍ ጋር ዝግጁ ነው...")
+print("ቦቱ በ 5 ክፍል ቅርብ ፎቶዎች 100% ትክክለኛ መረጃ ለማስገባት ዝግጁ ነው...")
 app.run_polling(drop_pending_updates=True)
