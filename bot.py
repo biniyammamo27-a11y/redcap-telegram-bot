@@ -265,29 +265,42 @@ async def handle_edit_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg_text = update.message.text.strip()
     if "=" not in msg_text:
         return
-        
-    left, right = msg_text.split("=", 1)
-    idx_str = left.strip()
-    new_val = right.strip()
-    
-    if not idx_str.isdigit():
-        return
-        
-    idx = int(idx_str) - 1
+
     sub = PENDING_SUBMISSIONS[user_id]
     keys_order = sub.get("keys_order", list())
-    
-    if 0 <= idx < len(keys_order):
-        field_key = keys_order[idx]
-        if field_key in NUMERIC_FIELDS:
-            digits = "".join(filter(str.isdigit, new_val))
-            sub["data"][field_key] = digits if digits else new_val
-        else:
-            resolved = resolve_dropdown_code(field_key, new_val)
-            sub["data"][field_key] = resolved if resolved is not None else new_val
-            
+
+    raw_items = [item.strip() for line in msg_text.splitlines() for item in line.split(",") if "=" in item]
+    edited_nums = list()
+
+    for item in raw_items:
+        left, right = item.split("=", 1)
+        idx_str = left.strip()
+        new_val = right.strip()
+
+        if not idx_str.isdigit():
+            continue
+
+        idx = int(idx_str) - 1
+        if 0 <= idx < len(keys_order):
+            field_key = keys_order[idx]
+            if field_key == "sex":
+                if new_val.upper() == "M":
+                    new_val = "Male"
+                elif new_val.upper() == "F":
+                    new_val = "Female"
+
+            if field_key in NUMERIC_FIELDS:
+                digits = "".join(filter(str.isdigit, new_val))
+                sub["data"][field_key] = digits if digits else new_val
+            else:
+                resolved = resolve_dropdown_code(field_key, new_val)
+                sub["data"][field_key] = resolved if resolved is not None else new_val
+            edited_nums.append(str(idx + 1))
+
+    if edited_nums:
         text, reply_markup = build_preview_message(user_id)
-        await update.message.reply_text(f"✏️ ቁጥር {idx + 1} ታርሟል!\n\n{text}", reply_markup=reply_markup)
+        joined = ", ".join(edited_nums)
+        await update.message.reply_text(f"✏️ ቁጥር ({joined}) በአንድ ጊዜ ታርመዋል!\n\n{text}", reply_markup=reply_markup)
 
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -337,5 +350,5 @@ app.add_handler(CommandHandler("start", start))
 app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, handle_photo))
 app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_edit_text))
 app.add_handler(CallbackQueryHandler(button_callback))
-print("ቦቱ ከ Edit ማስተካከያ ጋር ዝግጁ ነው...")
+print("ቦቱ ከብዙ ማረሚያ ቁልፍ ጋር ዝግጁ ነው...")
 app.run_polling(drop_pending_updates=True)
