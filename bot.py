@@ -136,10 +136,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📌 ቦቱ ያነበበውን መረጃ መጀመሪያ ያሳይዎታል፤ እርስዎ '✅ አስገባ' ሲሉት ብቻ ወደ REDCap (add11) ያስገባል!\n"
         "💡 ጥራቱ እንዳይቀንስ በ 📎 (Clip) -> File አድርገው ይላኩ።"
     )
-
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    status_msg = await update.message.reply_text("⏳ በእስክሪብቶ የተጻፈውን በጥልቀት እያነበብኩ ነው (Gemini Pro)... እባክዎ 15–20 ሰከንድ ይጠብቁ።")
+    status_msg = await update.message.reply_text("⏳ በእስክሪብቶ የተጻፈውን እያነበብኩ ነው... እባክዎ ትንሽ ይጠብቁ።")
     photo_path = f"temp_{update.message.message_id}.jpg"
 
     try:
@@ -150,19 +149,21 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await photo_file.download_to_drive(photo_path)
 
         response = None
+        last_error = ""
         with Image.open(photo_path) as img:
-            for model_name in ["gemini-2.5-pro", "gemini-2.5-flash"]:
+            for model_name in ["gemini-2.5-flash", "gemini-3.5-flash-lite"]:
                 try:
                     response = gemini_client.models.generate_content(
                         model=model_name,
                         contents=[img, BASE_PROMPT]
                     )
                     break
-                except Exception:
+                except Exception as err:
+                    last_error = str(err)
                     time.sleep(2)
 
         if not response:
-            await status_msg.edit_text("⚠️ የ AI ሰርቨር አሁን ተጨናንቋል። እባክዎ ከ30 ሰከንድ በኋላ ፎቶውን እንደገና ይላኩ።")
+            await status_msg.edit_text(f"⚠️ የ AI ስህተት፦ {last_error[:200]}")
             return
 
         raw_text = response.text.strip()
